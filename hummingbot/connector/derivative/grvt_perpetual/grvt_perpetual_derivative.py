@@ -31,8 +31,6 @@ from hummingbot.core.utils.async_utils import safe_gather
 from hummingbot.core.utils.estimate_fee import build_trade_fee
 from hummingbot.core.web_assistant.web_assistants_factory import WebAssistantsFactory
 
-gpm_logger = None
-
 
 class GrvtPerpetualDerivative(PerpetualDerivativePyBase):
     web_utils = web_utils
