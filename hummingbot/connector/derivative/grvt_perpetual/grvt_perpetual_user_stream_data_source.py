@@ -39,6 +39,7 @@ class GrvtPerpetualUserStreamDataSource(UserStreamTrackerDataSource):
         Creates an instance of WSAssistant connected to GRVT's authenticated trading websocket.
         """
         ws = await self._get_ws_assistant()
+        await self._auth.ensure_authenticated()
         url = web_utils.trade_wss_url(domain=self._domain)
 
         # Build headers with auth cookie and account ID

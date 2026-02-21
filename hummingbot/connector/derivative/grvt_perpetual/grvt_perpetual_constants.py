@@ -9,8 +9,8 @@ DOMAIN = EXCHANGE_NAME
 TESTNET_DOMAIN = "grvt_perpetual_testnet"
 
 # ---- REST Base URLs ----
-PERPETUAL_BASE_URL = "https://edge.grvt.io/full/v1/"
-TESTNET_BASE_URL = "https://edge.testnet.grvt.io/full/v1/"
+PERPETUAL_BASE_URL = "https://trades.grvt.io/full/v1/"
+TESTNET_BASE_URL = "https://trades.testnet.grvt.io/full/v1/"
 
 # ---- Market Data Base URLs ----
 MARKET_DATA_BASE_URL = "https://market-data.grvt.io/full/v1/"

@@ -1,3 +1,4 @@
+import time
 from typing import Any, Dict, Optional
 
 import hummingbot.connector.derivative.grvt_perpetual.grvt_perpetual_constants as CONSTANTS
@@ -84,15 +85,38 @@ def create_throttler() -> AsyncThrottler:
     return AsyncThrottler(CONSTANTS.RATE_LIMITS)
 
 
+async def get_current_server_time(
+        throttler: Optional[AsyncThrottler] = None,
+        domain: str = CONSTANTS.DOMAIN,
+) -> float:
+    """
+    GRVT does not provide a dedicated public server-time endpoint in this connector.
+    Use local wall time in milliseconds for offset sync compatibility.
+    """
+    return time.time() * 1e3
+
+
 def is_exchange_information_valid(rule: Dict[str, Any]) -> bool:
     """
     Verifies if a trading pair is enabled to operate with based on its exchange information.
 
     GRVT instruments for perpetuals follow the pattern: BTC_USDT_Perp
     """
-    if rule.get("kind") == "PERPETUAL" and rule.get("is_active", False):
-        return True
-    return False
+    instrument = str(rule.get("instrument", ""))
+    kind = str(rule.get("kind", "")).upper()
+    is_perpetual = kind == "PERPETUAL" or instrument.endswith("_Perp")
+    if not is_perpetual:
+        return False
+
+    if "is_active" in rule:
+        return bool(rule.get("is_active"))
+
+    status = str(rule.get("status", rule.get("state", ""))).lower()
+    if status:
+        return status in {"active", "enabled", "open", "trading", "online"}
+
+    # If no explicit status is provided, assume active for perpetual instruments.
+    return True
 
 
 def convert_to_exchange_trading_pair(trading_pair: str) -> str:

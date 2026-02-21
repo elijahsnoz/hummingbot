@@ -58,6 +58,14 @@ class GrvtPerpetualWebUtilsUnitTests(IsolatedAsyncioWrapperTestCase):
         rule = {"kind": "FUTURE", "is_active": True}
         self.assertFalse(web_utils.is_exchange_information_valid(rule))
 
+    def test_is_exchange_information_valid_with_instrument_suffix(self):
+        rule = {"instrument": "BTC_USDC_Perp"}
+        self.assertTrue(web_utils.is_exchange_information_valid(rule))
+
+    def test_is_exchange_information_valid_with_status(self):
+        rule = {"kind": "perpetual", "status": "active"}
+        self.assertTrue(web_utils.is_exchange_information_valid(rule))
+
     def test_convert_to_exchange_trading_pair(self):
         result = web_utils.convert_to_exchange_trading_pair("BTC-USDT")
         self.assertEqual("BTC_USDT_Perp", result)

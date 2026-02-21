@@ -56,6 +56,10 @@ class GrvtPerpetualDerivativeUnitTest(IsolatedAsyncioWrapperTestCase):
             trading_pairs=[self.trading_pair],
             domain=self.domain,
         )
+        # Avoid live auth login calls in unit tests that mock only the target endpoint.
+        self.exchange._auth.set_session_cookie("gravity=test_session_cookie")
+        self.exchange._auth.set_account_id("test_account_id")
+        self.exchange._auth._authenticated = True
 
         self.exchange._set_current_timestamp(1640780000)
         self.exchange.logger().setLevel(1)
@@ -1148,6 +1152,28 @@ class GrvtPerpetualDerivativeUnitTest(IsolatedAsyncioWrapperTestCase):
 
         result = await self.exchange._get_last_traded_price(self.trading_pair)
         self.assertEqual(float("46382.32"), result)
+
+    async def test_initialize_trading_pair_symbols_from_exchange_info_uses_results_key(self):
+        exchange_info = {
+            "results": [
+                {
+                    "instrument": "BTC_USDC_Perp",
+                    "kind": "PERPETUAL",
+                    "is_active": True,
+                }
+            ]
+        }
+        self.exchange._initialize_trading_pair_symbols_from_exchange_info(exchange_info)
+
+        symbol_map = await self.exchange.trading_pair_symbol_map()
+        self.assertEqual("BTC-USDC", symbol_map["BTC_USDC_Perp"])
+
+    async def test_exchange_symbol_for_trading_pair_falls_back_when_symbol_map_missing(self):
+        self.exchange._set_trading_pair_symbol_map(bidict())
+
+        symbol = await self.exchange.exchange_symbol_for_trading_pair("BTC-USDC")
+
+        self.assertEqual("BTC_USDC_Perp", symbol)
 
     # ---- Helpers ----
 

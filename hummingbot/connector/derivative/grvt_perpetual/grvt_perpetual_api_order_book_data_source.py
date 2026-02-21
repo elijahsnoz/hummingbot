@@ -47,6 +47,12 @@ class GrvtPerpetualAPIOrderBookDataSource(PerpetualAPIOrderBookDataSource):
                                      domain: Optional[str] = None) -> Dict[str, float]:
         return await self._connector.get_last_traded_prices(trading_pairs=trading_pairs)
 
+    async def _exchange_symbol_for_pair(self, trading_pair: str) -> str:
+        resolver = getattr(self._connector, "exchange_symbol_for_trading_pair", None)
+        if callable(resolver):
+            return await resolver(trading_pair=trading_pair)
+        return await self._connector.exchange_symbol_associated_to_pair(trading_pair=trading_pair)
+
     async def get_funding_info(self, trading_pair: str) -> FundingInfo:
         symbol_info: Dict[str, Any] = await self._request_complete_funding_info(trading_pair)
         funding_info = FundingInfo(
@@ -59,7 +65,7 @@ class GrvtPerpetualAPIOrderBookDataSource(PerpetualAPIOrderBookDataSource):
         return funding_info
 
     async def _request_order_book_snapshot(self, trading_pair: str) -> Dict[str, Any]:
-        ex_trading_pair = await self._connector.exchange_symbol_associated_to_pair(trading_pair=trading_pair)
+        ex_trading_pair = await self._exchange_symbol_for_pair(trading_pair=trading_pair)
 
         params = {
             "instrument": ex_trading_pair,
@@ -106,7 +112,7 @@ class GrvtPerpetualAPIOrderBookDataSource(PerpetualAPIOrderBookDataSource):
         """
         try:
             for trading_pair in self._trading_pairs:
-                symbol = await self._connector.exchange_symbol_associated_to_pair(trading_pair=trading_pair)
+                symbol = await self._exchange_symbol_for_pair(trading_pair=trading_pair)
 
                 # Subscribe to order book snapshots
                 book_payload = {
@@ -245,7 +251,7 @@ class GrvtPerpetualAPIOrderBookDataSource(PerpetualAPIOrderBookDataSource):
         message_queue.put_nowait(funding_info)
 
     async def _request_complete_funding_info(self, trading_pair: str) -> Dict[str, Any]:
-        ex_trading_pair = await self._connector.exchange_symbol_associated_to_pair(trading_pair=trading_pair)
+        ex_trading_pair = await self._exchange_symbol_for_pair(trading_pair=trading_pair)
         data = await self._connector._api_post(
             path_url=CONSTANTS.MINI_TICKER_URL,
             data={"instrument": ex_trading_pair},
@@ -262,7 +268,7 @@ class GrvtPerpetualAPIOrderBookDataSource(PerpetualAPIOrderBookDataSource):
                 self.logger().warning(f"Cannot subscribe to {trading_pair}: WebSocket not connected")
                 return False
 
-            symbol = await self._connector.exchange_symbol_associated_to_pair(trading_pair=trading_pair)
+            symbol = await self._exchange_symbol_for_pair(trading_pair=trading_pair)
 
             # Subscribe to order book snapshots
             book_payload = {
@@ -320,7 +326,7 @@ class GrvtPerpetualAPIOrderBookDataSource(PerpetualAPIOrderBookDataSource):
                 self.logger().warning(f"Cannot unsubscribe from {trading_pair}: WebSocket not connected")
                 return False
 
-            symbol = await self._connector.exchange_symbol_associated_to_pair(trading_pair=trading_pair)
+            symbol = await self._exchange_symbol_for_pair(trading_pair=trading_pair)
 
             # Unsubscribe from all streams for this pair
             unsub_payload = {

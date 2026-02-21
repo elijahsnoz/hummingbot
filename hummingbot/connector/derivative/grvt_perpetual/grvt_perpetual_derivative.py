@@ -2,7 +2,7 @@ import asyncio
 import time
 from collections import defaultdict
 from decimal import Decimal
-from typing import Any, AsyncIterable, Dict, List, Optional, Tuple
+from typing import Any, AsyncIterable, Dict, List, Optional, Set, Tuple
 
 from bidict import bidict
 
@@ -55,6 +55,7 @@ class GrvtPerpetualDerivative(PerpetualDerivativePyBase):
         self._domain = domain
         self._position_mode = None
         self._last_trade_history_timestamp = None
+        self._symbol_map_fallback_warned: Set[str] = set()
         super().__init__(balance_asset_limit, rate_limits_share_pct)
 
     @property
@@ -68,7 +69,8 @@ class GrvtPerpetualDerivative(PerpetualDerivativePyBase):
         return GrvtPerpetualAuth(
             self.grvt_perpetual_api_key,
             self.grvt_perpetual_sub_account_id,
-            self._time_synchronizer
+            self._time_synchronizer,
+            self._domain,
         )
 
     @property
@@ -143,6 +145,42 @@ class GrvtPerpetualDerivative(PerpetualDerivativePyBase):
         return str(CONSTANTS.UNKNOWN_ORDER_ERROR_CODE) in str(
             cancelation_exception
         ) and CONSTANTS.UNKNOWN_ORDER_MESSAGE in str(cancelation_exception)
+
+    @staticmethod
+    def _extract_result_list(response: Any) -> List[Dict[str, Any]]:
+        if isinstance(response, list):
+            return [item for item in response if isinstance(item, dict)]
+
+        if not isinstance(response, dict):
+            return []
+
+        for key in ("result", "results", "data", "instruments", "items"):
+            value = response.get(key)
+            if isinstance(value, list):
+                return [item for item in value if isinstance(item, dict)]
+            if isinstance(value, dict):
+                for nested_key in ("result", "results", "data", "instruments", "items"):
+                    nested_value = value.get(nested_key)
+                    if isinstance(nested_value, list):
+                        return [item for item in nested_value if isinstance(item, dict)]
+
+        if "instrument" in response:
+            return [response]
+
+        return []
+
+    async def exchange_symbol_for_trading_pair(self, trading_pair: str) -> str:
+        try:
+            return await self.exchange_symbol_associated_to_pair(trading_pair=trading_pair)
+        except KeyError:
+            fallback_symbol = web_utils.convert_to_exchange_trading_pair(trading_pair)
+            if trading_pair not in self._symbol_map_fallback_warned:
+                self.logger().warning(
+                    f"Trading pair {trading_pair} not found in symbol map. "
+                    f"Using fallback symbol {fallback_symbol}."
+                )
+                self._symbol_map_fallback_warned.add(trading_pair)
+            return fallback_symbol
 
     def _create_web_assistants_factory(self) -> WebAssistantsFactory:
         return web_utils.build_api_factory(
@@ -258,7 +296,7 @@ class GrvtPerpetualDerivative(PerpetualDerivativePyBase):
     ) -> Tuple[str, float]:
         amount_str = f"{amount:f}"
         price_str = f"{price:f}"
-        symbol = await self.exchange_symbol_associated_to_pair(trading_pair=trading_pair)
+        symbol = await self.exchange_symbol_for_trading_pair(trading_pair=trading_pair)
 
         is_buying_asset = trade_type is TradeType.BUY
 
@@ -323,7 +361,7 @@ class GrvtPerpetualDerivative(PerpetualDerivativePyBase):
                 },
                 is_auth_required=True)
 
-            fills = all_fills_response.get("result", [])
+            fills = self._extract_result_list(all_fills_response)
             for fill in fills:
                 fill_order_id = str(fill.get("order_id", ""))
                 if fill_order_id == exchange_order_id:
@@ -528,7 +566,7 @@ class GrvtPerpetualDerivative(PerpetualDerivativePyBase):
         """
         Queries the necessary API endpoint and initializes the TradingRule object for each trading pair.
         """
-        instruments = exchange_info_dict.get("result", [])
+        instruments = self._extract_result_list(exchange_info_dict)
         return_val: list = []
         for rule in instruments:
             try:
@@ -539,6 +577,7 @@ class GrvtPerpetualDerivative(PerpetualDerivativePyBase):
                     # GRVT InstrumentDisplay fields: tick_size, min_size, min_notional
                     tick_size = Decimal(str(rule.get("tick_size", "0.01")))
                     min_size = Decimal(str(rule.get("min_size", "0.001")))
+                    size_increment = Decimal(str(rule.get("size_increment", str(min_size))))
                     min_notional = Decimal(str(rule.get("min_notional", "10")))
                     quote_currency = rule.get("quote", "USDT")
 
@@ -547,7 +586,7 @@ class GrvtPerpetualDerivative(PerpetualDerivativePyBase):
                             trading_pair,
                             min_order_size=min_size,
                             min_price_increment=tick_size,
-                            min_base_amount_increment=min_size,
+                            min_base_amount_increment=size_increment,
                             min_notional_size=min_notional,
                             buy_order_collateral_token=quote_currency,
                             sell_order_collateral_token=quote_currency,
@@ -561,19 +600,24 @@ class GrvtPerpetualDerivative(PerpetualDerivativePyBase):
 
     def _initialize_trading_pair_symbols_from_exchange_info(self, exchange_info: Dict[str, Any]):
         mapping = bidict()
-        instruments = exchange_info.get("result", [])
+        instruments = self._extract_result_list(exchange_info)
         for instrument_data in instruments:
             if web_utils.is_exchange_information_valid(instrument_data):
                 instrument = instrument_data.get("instrument", "")
-                base = instrument_data.get("base", "")
-                quote = instrument_data.get("quote", "")
-                trading_pair = combine_to_hb_trading_pair(base, quote)
+                if not instrument:
+                    continue
+                trading_pair = web_utils.convert_from_exchange_trading_pair(instrument)
+                if "-" not in trading_pair:
+                    base = instrument_data.get("base", "")
+                    quote = instrument_data.get("quote", "")
+                    if base and quote:
+                        trading_pair = combine_to_hb_trading_pair(base, quote)
                 if trading_pair not in mapping.inverse:
                     mapping[instrument] = trading_pair
         self._set_trading_pair_symbol_map(mapping)
 
     async def _get_last_traded_price(self, trading_pair: str) -> float:
-        exchange_symbol = await self.exchange_symbol_associated_to_pair(trading_pair=trading_pair)
+        exchange_symbol = await self.exchange_symbol_for_trading_pair(trading_pair=trading_pair)
         params = {"instrument": exchange_symbol}
         response = await self._api_post(
             path_url=CONSTANTS.MINI_TICKER_URL,
@@ -629,7 +673,7 @@ class GrvtPerpetualDerivative(PerpetualDerivativePyBase):
             },
             is_auth_required=True)
 
-        positions = positions_response.get("result", [])
+        positions = self._extract_result_list(positions_response)
         for position in positions:
             instrument = position.get("instrument", "")
             try:
@@ -675,7 +719,7 @@ class GrvtPerpetualDerivative(PerpetualDerivativePyBase):
                     },
                     is_auth_required=True)
 
-                fills = fills_response.get("result", [])
+                fills = self._extract_result_list(fills_response)
                 for fill in fills:
                     order_id = str(fill.get("order_id", ""))
                     # Find the tracked order
@@ -768,7 +812,7 @@ class GrvtPerpetualDerivative(PerpetualDerivativePyBase):
         return True, ""
 
     async def _set_trading_pair_leverage(self, trading_pair: str, leverage: int) -> Tuple[bool, str]:
-        symbol = await self.exchange_symbol_associated_to_pair(trading_pair)
+        symbol = await self.exchange_symbol_for_trading_pair(trading_pair)
         params = {
             "sub_account_id": self.grvt_perpetual_sub_account_id,
             "instrument": symbol,
@@ -787,7 +831,7 @@ class GrvtPerpetualDerivative(PerpetualDerivativePyBase):
             return False, f"Error setting leverage: {e}"
 
     async def _fetch_last_fee_payment(self, trading_pair: str) -> Tuple[int, Decimal, Decimal]:
-        exchange_symbol = await self.exchange_symbol_associated_to_pair(trading_pair)
+        exchange_symbol = await self.exchange_symbol_for_trading_pair(trading_pair)
         payment_response = await self._api_post(
             path_url=CONSTANTS.FUNDING_PAYMENT_HISTORY_URL,
             data={
@@ -808,8 +852,8 @@ class GrvtPerpetualDerivative(PerpetualDerivativePyBase):
             is_auth_required=False,
         )
 
-        payments = payment_response.get("results", [])
-        funding_rates = funding_rate_response.get("results", [])
+        payments = self._extract_result_list(payment_response)
+        funding_rates = self._extract_result_list(funding_rate_response)
 
         if len(payments) < 1:
             return 0, Decimal("-1"), Decimal("-1")
