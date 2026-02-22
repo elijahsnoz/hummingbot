@@ -53,6 +53,7 @@ class GrvtPerpetualDerivativeUnitTest(IsolatedAsyncioWrapperTestCase):
         self.exchange = GrvtPerpetualDerivative(
             grvt_perpetual_api_key="testAPIKey",
             grvt_perpetual_sub_account_id=self.sub_account_id,
+            grvt_perpetual_private_key="0x59c6995e998f97a5a0044966f094538ce5f9ac8f6d44ed77f5b7f31f6f6e4d31",  # noqa: mock
             trading_pairs=[self.trading_pair],
             domain=self.domain,
         )
@@ -238,10 +239,12 @@ class GrvtPerpetualDerivativeUnitTest(IsolatedAsyncioWrapperTestCase):
             "results": [
                 {
                     "instrument": self.symbol,
+                    "instrument_hash": "0x030501",
                     "base": self.base_asset,
                     "quote": self.quote_asset,
                     "kind": "PERPETUAL",
                     "is_active": True,
+                    "base_decimals": 8,
                     "tick_size": str(min_price_increment),
                     "min_size": str(min_order_size),
                     "size_increment": str(min_base_amount_increment),
@@ -263,10 +266,12 @@ class GrvtPerpetualDerivativeUnitTest(IsolatedAsyncioWrapperTestCase):
             "results": [
                 {
                     "instrument": self.symbol,
+                    "instrument_hash": "0x030501",
                     "base": self.base_asset,
                     "quote": self.quote_asset,
                     "kind": "PERPETUAL",
                     "is_active": True,
+                    "base_decimals": 8,
                     # Missing tick_size, min_size, etc. to trigger parse error
                 }
             ],
@@ -1174,6 +1179,21 @@ class GrvtPerpetualDerivativeUnitTest(IsolatedAsyncioWrapperTestCase):
         symbol = await self.exchange.exchange_symbol_for_trading_pair("BTC-USDC")
 
         self.assertEqual("BTC_USDC_Perp", symbol)
+
+    async def test_place_order_fails_without_private_key(self):
+        self._simulate_trading_rules_initialized()
+        self.exchange.grvt_perpetual_private_key = None
+
+        with self.assertRaises(ValueError):
+            await self.exchange._place_order(
+                trade_type=TradeType.BUY,
+                order_id="OID1",
+                trading_pair=self.trading_pair,
+                amount=Decimal("1"),
+                order_type=OrderType.LIMIT,
+                position_action=PositionAction.OPEN,
+                price=Decimal("10000"),
+            )
 
     # ---- Helpers ----
 

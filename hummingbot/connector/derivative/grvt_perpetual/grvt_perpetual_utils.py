@@ -32,6 +32,12 @@ class GrvtPerpetualConfigMap(BaseConnectorConfigMap):
             "prompt": "Enter your GRVT sub account ID",
             "is_secure": True, "is_connect_key": True, "prompt_on_new": True}
     )
+    grvt_perpetual_private_key: SecretStr = Field(
+        default=...,
+        json_schema_extra={
+            "prompt": "Enter your GRVT signing private key",
+            "is_secure": True, "is_connect_key": True, "prompt_on_new": True}
+    )
 
 
 KEYS = GrvtPerpetualConfigMap.model_construct()
@@ -54,6 +60,12 @@ class GrvtPerpetualTestnetConfigMap(BaseConnectorConfigMap):
         default=...,
         json_schema_extra={
             "prompt": "Enter your GRVT testnet sub account ID",
+            "is_secure": True, "is_connect_key": True, "prompt_on_new": True}
+    )
+    grvt_perpetual_testnet_private_key: SecretStr = Field(
+        default=...,
+        json_schema_extra={
+            "prompt": "Enter your GRVT testnet signing private key",
             "is_secure": True, "is_connect_key": True, "prompt_on_new": True}
     )
 

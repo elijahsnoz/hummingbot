@@ -15,6 +15,7 @@ from hummingbot.connector.derivative.grvt_perpetual.grvt_perpetual_api_order_boo
     GrvtPerpetualAPIOrderBookDataSource,
 )
 from hummingbot.connector.derivative.grvt_perpetual.grvt_perpetual_auth import GrvtPerpetualAuth
+from hummingbot.connector.derivative.grvt_perpetual.grvt_perpetual_order_sign_utils import build_order_signature
 from hummingbot.connector.derivative.grvt_perpetual.grvt_perpetual_user_stream_data_source import (
     GrvtPerpetualUserStreamDataSource,
 )
@@ -44,18 +45,21 @@ class GrvtPerpetualDerivative(PerpetualDerivativePyBase):
             rate_limits_share_pct: Decimal = Decimal("100"),
             grvt_perpetual_api_key: Optional[str] = None,
             grvt_perpetual_sub_account_id: Optional[str] = None,
+            grvt_perpetual_private_key: Optional[str] = None,
             trading_pairs: Optional[List[str]] = None,
             trading_required: bool = True,
             domain: str = CONSTANTS.DOMAIN,
     ):
         self.grvt_perpetual_api_key = grvt_perpetual_api_key
         self.grvt_perpetual_sub_account_id = grvt_perpetual_sub_account_id
+        self.grvt_perpetual_private_key = grvt_perpetual_private_key
         self._trading_required = trading_required
         self._trading_pairs = trading_pairs
         self._domain = domain
         self._position_mode = None
         self._last_trade_history_timestamp = None
         self._symbol_map_fallback_warned: Set[str] = set()
+        self._instrument_info_by_symbol: Dict[str, Dict[str, Any]] = {}
         super().__init__(balance_asset_limit, rate_limits_share_pct)
 
     @property
@@ -159,10 +163,14 @@ class GrvtPerpetualDerivative(PerpetualDerivativePyBase):
             if isinstance(value, list):
                 return [item for item in value if isinstance(item, dict)]
             if isinstance(value, dict):
+                if "instrument" in value:
+                    return [value]
                 for nested_key in ("result", "results", "data", "instruments", "items"):
                     nested_value = value.get(nested_key)
                     if isinstance(nested_value, list):
                         return [item for item in nested_value if isinstance(item, dict)]
+                    if isinstance(nested_value, dict) and "instrument" in nested_value:
+                        return [nested_value]
 
         if "instrument" in response:
             return [response]
@@ -181,6 +189,29 @@ class GrvtPerpetualDerivative(PerpetualDerivativePyBase):
                 )
                 self._symbol_map_fallback_warned.add(trading_pair)
             return fallback_symbol
+
+    async def _instrument_info_for_symbol(self, symbol: str) -> Optional[Dict[str, Any]]:
+        instrument_info = self._instrument_info_by_symbol.get(symbol)
+        if instrument_info is not None:
+            return instrument_info
+
+        response = await self._api_post(
+            path_url=CONSTANTS.GET_INSTRUMENT_URL,
+            data={"instrument": symbol},
+            is_auth_required=False,
+        )
+        instruments = self._extract_result_list(response)
+        if len(instruments) == 0:
+            return None
+
+        for instrument_data in instruments:
+            if instrument_data.get("instrument") == symbol:
+                self._instrument_info_by_symbol[symbol] = instrument_data
+                return instrument_data
+
+        instrument_data = instruments[0]
+        self._instrument_info_by_symbol[symbol] = instrument_data
+        return instrument_data
 
     def _create_web_assistants_factory(self) -> WebAssistantsFactory:
         return web_utils.build_api_factory(
@@ -295,10 +326,12 @@ class GrvtPerpetualDerivative(PerpetualDerivativePyBase):
             **kwargs,
     ) -> Tuple[str, float]:
         amount_str = f"{amount:f}"
-        price_str = f"{price:f}"
+        price_str = f"{price:f}" if price.is_finite() else "0"
         symbol = await self.exchange_symbol_for_trading_pair(trading_pair=trading_pair)
 
         is_buying_asset = trade_type is TradeType.BUY
+        is_market = order_type is OrderType.MARKET
+        time_in_force = CONSTANTS.TIME_IN_FORCE_IOC if is_market else CONSTANTS.TIME_IN_FORCE_GTC
 
         # Build GRVT order legs
         leg = {
@@ -310,23 +343,49 @@ class GrvtPerpetualDerivative(PerpetualDerivativePyBase):
         if order_type.is_limit_type():
             leg["limit_price"] = price_str
 
+        if self.grvt_perpetual_private_key is None:
+            raise ValueError("GRVT private key is required to sign order payloads.")
+
+        instrument_info = await self._instrument_info_for_symbol(symbol=symbol)
+        if instrument_info is None:
+            raise ValueError(f"Could not fetch instrument details required for signing: {symbol}")
+
+        limit_price_for_signing = Decimal("0") if is_market else price
+        if limit_price_for_signing.is_nan():
+            limit_price_for_signing = Decimal("0")
+        if self.grvt_perpetual_sub_account_id is None:
+            raise ValueError("GRVT sub-account ID is required to sign order payloads.")
+
+        signature = build_order_signature(
+            private_key=self.grvt_perpetual_private_key,
+            domain=self._domain,
+            sub_account_id=self.grvt_perpetual_sub_account_id,
+            instrument_hash=instrument_info.get("instrument_hash"),
+            base_decimals=instrument_info.get("base_decimals"),
+            is_market=is_market,
+            time_in_force=time_in_force,
+            post_only=order_type == OrderType.LIMIT_MAKER,
+            reduce_only=position_action == PositionAction.CLOSE,
+            is_buying_contract=is_buying_asset,
+            size=amount,
+            limit_price=limit_price_for_signing,
+        )
+
         # Build order
         order_data = {
             "order": {
                 "sub_account_id": self.grvt_perpetual_sub_account_id,
-                "is_market": order_type is OrderType.MARKET,
-                "time_in_force": CONSTANTS.TIME_IN_FORCE_GTC,
+                "is_market": is_market,
+                "time_in_force": time_in_force,
                 "post_only": order_type == OrderType.LIMIT_MAKER,
                 "reduce_only": position_action == PositionAction.CLOSE,
                 "legs": [leg],
+                "signature": signature,
                 "metadata": {
                     "client_order_id": order_id,
                 },
             }
         }
-
-        if order_type is OrderType.MARKET:
-            order_data["order"]["time_in_force"] = CONSTANTS.TIME_IN_FORCE_IOC
 
         try:
             order_result = await self._api_post(
@@ -606,6 +665,7 @@ class GrvtPerpetualDerivative(PerpetualDerivativePyBase):
                 instrument = instrument_data.get("instrument", "")
                 if not instrument:
                     continue
+                self._instrument_info_by_symbol[instrument] = instrument_data
                 trading_pair = web_utils.convert_from_exchange_trading_pair(instrument)
                 if "-" not in trading_pair:
                     base = instrument_data.get("base", "")
